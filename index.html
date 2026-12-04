@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0f14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Play-1</title>
+  <meta name="description" content="PS1 emulator in your browser. BIOS and games come from you or from GitHub releases, with touch controls for mobile.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ========== First-run setup (shown once) ========== -->
+  <main id="firstRun" class="setup" hidden>
+    <header class="brand">
+      <img src="icon.svg" alt="" width="44" height="44">
+      <div>
+        <h1>Welcome to Play-1</h1>
+        <p>A PS1 emulator in your browser. First, let's add your BIOS files.</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Add BIOS files</h2>
+        <span id="frBiosStatus" class="pill">None yet</span>
+      </div>
+      <p class="hint">Choose BIOS dumps from your own console, for example <code>scph5501.bin</code>, <code>scph1001.bin</code> or <code>scph7001.bin</code>. You can select several files at once. They are stored in this browser and reused every time, so you only do this once.</p>
+      <label class="btn">
+        <input id="frBiosInput" type="file" accept=".bin,.BIN,.rom" multiple hidden>
+        Add BIOS files
+      </label>
+      <button id="frFromGh" class="btn ghost" type="button">Or get BIOS files from a GitHub release</button>
+      <ul id="frBiosList" class="files"></ul>
+      <p class="hint small">Each file must be exactly 512 KB. Different regions use different BIOS files, so add the ones for the games you plan to play. Without a BIOS the emulator falls back to a built-in HLE BIOS: many games still run, but some don't.</p>
+    </section>
+
+    <button id="frContinue" class="btn primary big" type="button">Skip for now</button>
+    <p id="frError" class="error" role="alert" hidden></p>
+  </main>
+
+  <!-- ========== Main menu ========== -->
+  <main id="setup" class="setup" hidden>
+    <header class="brand">
+      <img src="icon.svg" alt="" width="44" height="44">
+      <div>
+        <h1>Play-1</h1>
+        <p>PS1 emulator in your browser. Your files stay on your own device.</p>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab" type="button" role="tab" data-tab="games" aria-selected="true">Games</button>
+      <button class="tab" type="button" role="tab" data-tab="github" aria-selected="false">GitHub</button>
+      <button class="tab" type="button" role="tab" data-tab="bios" aria-selected="false">BIOS</button>
+    </nav>
+
+    <!-- ----- Games tab ----- -->
+    <div class="stack" data-panel="games">
+      <section id="librarySection" class="card" hidden>
+        <div class="card-head">
+          <h2>Saved games</h2>
+          <span id="storageInfo" class="pill"></span>
+        </div>
+        <p class="hint small">Tap a game to open it, then press Play.</p>
+        <ul id="library" class="library"></ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Add from this device</h2>
+          <span id="gameStatus" class="pill">Nothing selected</span>
+        </div>
+        <p class="hint">Formats: <code>.chd</code>, <code>.pbp</code>, <code>.iso</code>, or a <code>.cue</code> plus all of its <code>.bin</code> files (select them together). On mobile, <code>.chd</code> / <code>.pbp</code> use the least memory.</p>
+        <label class="btn">
+          <input id="gameInput" type="file" multiple accept=".chd,.pbp,.iso,.img,.cue,.bin,.m3u,.exe,.CHD,.PBP,.ISO,.IMG,.CUE,.BIN,.M3U">
+          Choose game file
+        </label>
+        <ul id="gameFiles" class="files"></ul>
+        <p id="gameRegion" class="hint small" hidden></p>
+        <label class="check">
+          <input id="saveToLibrary" type="checkbox" checked>
+          <span>Keep this game in "Saved games" so next time you can just tap it, without choosing the file again. The game is copied into browser storage, so it needs as much space as the game file.</span>
+        </label>
+      </section>
+
+      <button id="startBtn" class="btn primary big" type="button" disabled>Start playing</button>
+      <p id="setupError" class="error" role="alert" hidden></p>
+    </div>
+
+    <!-- ----- GitHub tab ----- -->
+    <div class="stack" data-panel="github" hidden>
+      <section class="card">
+        <div class="card-head">
+          <h2>Find files on GitHub</h2>
+          <span id="ghStatus" class="pill">No repo yet</span>
+        </div>
+        <div class="seg" role="group" aria-label="What to look for">
+          <button type="button" class="seg-btn" data-mode="games" aria-pressed="true">Games</button>
+          <button type="button" class="seg-btn" data-mode="bios" aria-pressed="false">BIOS files</button>
+        </div>
+        <p id="ghHint" class="hint"></p>
+        <div class="row nowrap">
+          <input id="ghRepo" class="input" type="text" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="ghSearch" class="btn primary" type="button">Search</button>
+        </div>
+        <p class="hint small">GitHub allows about 60 searches per hour without a token (add one in the BIOS tab). Web pages can't download GitHub release files directly, so installs go through a download proxy (BIOS tab, a default is set). If a download fails, the row shows download links and an "Add downloaded file" button.</p>
+      </section>
+      <p id="ghError" class="error" role="alert" hidden></p>
+      <div id="ghResults" class="stack"></div>
+    </div>
+
+    <!-- ----- BIOS tab ----- -->
+    <div class="stack" data-panel="bios" hidden>
+      <section class="card">
+        <div class="card-head">
+          <h2>BIOS files</h2>
+          <span id="biosStatus" class="pill">None yet</span>
+        </div>
+        <p class="hint">BIOS dumps from your own console (512 KB each). They are stored in this browser and reused automatically. You can keep several for different regions.</p>
+        <div class="row">
+          <label class="btn">
+            <input id="biosInput" type="file" accept=".bin,.BIN,.rom" multiple hidden>
+            Add BIOS files
+          </label>
+          <button id="biosFromGh" class="btn ghost" type="button">Get from GitHub release</button>
+        </div>
+        <ul id="biosList" class="files"></ul>
+        <p class="hint small">Each BIOS is checked for its region (USA, Europe or Japan). When you start a game, Play-1 detects the game's region and gives the emulator only a matching BIOS, to avoid region mismatches. Without a BIOS, the emulator uses its built-in HLE BIOS. Many games still run, but some don't.</p>
+        <label class="check">
+          <input id="bootLogo" type="checkbox" checked>
+          <span>Play the PlayStation boot animation before the game starts. This needs a real BIOS file above; with the built-in HLE BIOS there is no animation.</span>
+        </label>
+        <p id="biosError" class="error" role="alert" hidden></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>GitHub token (optional)</h2>
+          <span id="tokenStatus" class="pill">Not set</span>
+        </div>
+        <p class="hint">Raises the GitHub API limit from 60 to 5,000 requests per hour and lets you use private repos you can access. It is stored only in this browser and sent only to GitHub.</p>
+        <div class="row nowrap">
+          <input id="tokenInput" class="input" type="password" placeholder="ghp_… or github_pat_…" autocomplete="off" spellcheck="false">
+          <button id="tokenSave" class="btn" type="button">Save</button>
+          <button id="tokenClear" class="btn ghost" type="button" hidden>Remove</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Download proxy (optional)</h2>
+          <span id="proxyStatus" class="pill">Not set</span>
+        </div>
+        <p class="hint">GitHub does not let web pages download release files directly (the file host sends no CORS headers), so GitHub installs go through a small proxy. A default one is already set. To use your own (for example a free Cloudflare Worker, code in the README), enter its address with <code>{url}</code> where the file address goes, e.g. <code>https://your-worker.workers.dev/?url={url}</code>, and press Save. Saving an empty box turns the proxy off; then you can still download a file yourself and add it by hand.</p>
+        <div class="row nowrap">
+          <input id="proxyInput" class="input" type="text" placeholder="https://your-worker.workers.dev/?url={url}" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="proxySave" class="btn" type="button">Save</button>
+          <button id="proxyReset" class="btn ghost" type="button" hidden>Use default</button>
+        </div>
+        <p id="proxyError" class="error" role="alert" hidden></p>
+      </section>
+
+      <details class="card keys">
+        <summary>Keyboard &amp; gamepad controls</summary>
+        <label class="check">
+          <input id="wasd" type="checkbox">
+          <span>Use WASD for the D-pad instead of the arrow keys (the other buttons move to the right hand, see below). Takes effect when you start a game.</span>
+        </label>
+        <table id="keyTable"></table>
+        <p class="hint small">USB/Bluetooth gamepads (including on Android phones) are detected through the Gamepad API. Press any button on the gamepad after the game starts.</p>
+      </details>
+    </div>
+
+    <footer class="foot">
+      Powered by <a href="https://nostalgist.js.org" target="_blank" rel="noopener">Nostalgist.js</a> + the libretro PCSX ReARMed core. No BIOS or games are included.
+    </footer>
+  </main>
+
+  <!-- ========== Game sheet (tap a saved game) ========== -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <h2 id="sheetTitle"></h2>
+      <p id="sheetMeta" class="hint"></p>
+      <p id="sheetRegion" class="hint"></p>
+      <ul id="sheetFiles" class="files"></ul>
+      <button id="sheetPlay" class="btn primary big" type="button">▶ Play</button>
+      <div class="row">
+        <button id="sheetDelete" class="btn ghost danger" type="button">Delete from cache</button>
+        <button id="sheetClose" class="btn ghost" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== Player ========== -->
+  <div id="player" class="player" hidden>
+    <div class="topbar">
+      <span id="gameTitle" class="title"></span>
+      <button id="menuBtn" class="icon-btn" type="button" aria-label="Menu" aria-expanded="false">☰</button>
+    </div>
+
+    <div id="menu" class="menu" hidden>
+      <button type="button" data-cmd="save">💾 Save state</button>
+      <button type="button" data-cmd="load">📂 Load state</button>
+      <button type="button" data-cmd="pause">⏸ Pause</button>
+      <button type="button" data-cmd="reset">↺ Reset</button>
+      <button type="button" data-cmd="fullscreen">⛶ Fullscreen</button>
+      <button type="button" data-cmd="pad">🎮 Hide controls</button>
+      <button type="button" data-cmd="exit" class="danger">✕ Exit</button>
+    </div>
+
+    <div id="screen" class="screen">
+      <div id="loading" class="loading">
+        <div class="spinner"></div>
+        <p id="loadingText">Loading…</p>
+      </div>
+    </div>
+
+    <!-- Touch controls. data-btn = RetroPad button name sent to Nostalgist -->
+    <div id="pad" class="pad">
+      <div class="shoulders left">
+        <div class="sbtn" data-btn="l2">L2</div>
+        <div class="sbtn" data-btn="l">L1</div>
+      </div>
+      <div class="shoulders right">
+        <div class="sbtn" data-btn="r">R1</div>
+        <div class="sbtn" data-btn="r2">R2</div>
+      </div>
+
+      <div id="dpad" class="dpad" data-dpad>
+        <span class="arm up"></span><span class="arm down"></span>
+        <span class="arm left"></span><span class="arm right"></span>
+        <span class="hub"></span>
+      </div>
+
+      <div class="face">
+        <div class="fbtn tri" data-btn="x">△</div>
+        <div class="fbtn sq" data-btn="y">□</div>
+        <div class="fbtn ci" data-btn="a">○</div>
+        <div class="fbtn cr" data-btn="b">✕</div>
+      </div>
+
+      <div class="mid">
+        <div class="mbtn" data-btn="select">SELECT</div>
+        <div class="mbtn" data-btn="start">START</div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
