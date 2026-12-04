@@ -483,6 +483,27 @@ a { color: var(--accent); }
 }
 .input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+.seg {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.seg-btn {
+  flex: 1;
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.seg-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
+
 .btn.small { min-height: 34px; padding: 0 12px; font-size: 13px; }
 .btn.danger { color: var(--danger); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -589,6 +610,7 @@ a { color: var(--accent); }
         <input id="frBiosInput" type="file" accept=".bin,.BIN,.rom" multiple hidden>
         Add BIOS files
       </label>
+      <button id="frFromGh" class="btn ghost" type="button">Or get BIOS files from a GitHub release</button>
       <ul id="frBiosList" class="files"></ul>
       <p class="hint small">Each file must be exactly 512 KB. Different regions use different BIOS files, so add the ones for the games you plan to play. Without a BIOS the emulator falls back to a built-in HLE BIOS: many games still run, but some don't.</p>
     </section>
@@ -649,10 +671,14 @@ a { color: var(--accent); }
     <div class="stack" data-panel="github" hidden>
       <section class="card">
         <div class="card-head">
-          <h2>Find games on GitHub</h2>
+          <h2>Find files on GitHub</h2>
           <span id="ghStatus" class="pill">No repo yet</span>
         </div>
-        <p class="hint">Paste a GitHub repository (<code>owner/repo</code> or its URL). Play-1 searches every release for PS1 games (<code>.chd</code>, <code>.pbp</code>, <code>.iso</code>, <code>.cue</code> + <code>.bin</code>, or <code>.zip</code>). Only use repos that legally host the files.</p>
+        <div class="seg" role="group" aria-label="What to look for">
+          <button type="button" class="seg-btn" data-mode="games" aria-pressed="true">Games</button>
+          <button type="button" class="seg-btn" data-mode="bios" aria-pressed="false">BIOS files</button>
+        </div>
+        <p id="ghHint" class="hint"></p>
         <div class="row nowrap">
           <input id="ghRepo" class="input" type="text" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off" autocapitalize="off" spellcheck="false">
           <button id="ghSearch" class="btn primary" type="button">Search</button>
@@ -676,6 +702,7 @@ a { color: var(--accent); }
             <input id="biosInput" type="file" accept=".bin,.BIN,.rom" multiple hidden>
             Add BIOS files
           </label>
+          <button id="biosFromGh" class="btn ghost" type="button">Get from GitHub release</button>
         </div>
         <ul id="biosList" class="files"></ul>
         <p class="hint small">Without a BIOS, the emulator uses its built-in HLE BIOS. Many games still run, but some don't.</p>
@@ -956,13 +983,15 @@ $('.tabs').addEventListener('click', (e) => {
 });
 
 // ---------- BIOS files ----------
-async function addBiosFiles(files, errSel) {
-  hideError(errSel);
+// files: File[]. errSel: element that shows problems (optional). source: where they came from (optional).
+// Returns the list of problems (empty when everything was added).
+async function addBiosFiles(files, errSel, source) {
+  if (errSel) hideError(errSel);
   const list = [...state.biosList];
   const problems = [];
   for (const file of files) {
     if (file.size !== BIOS_SIZE) {
-      problems.push(`"${file.name}" is ${Math.round(file.size / 1024)} KB. A PS1 BIOS must be 512 KB, so this file is probably not a BIOS.`);
+      problems.push(`"${file.name}" is ${formatSize(file.size)}. A PS1 BIOS must be exactly 512 KB, so this file is probably not a BIOS.`);
       continue;
     }
     const base = file.name.toLowerCase().replace(/\.(bin|rom)$/, '');
@@ -975,6 +1004,7 @@ async function addBiosFiles(files, errSel) {
     }
     // Store a plain Blob so it can still be read after the page is refreshed.
     const entry = { name, original: file.name, size: file.size, blob: new Blob([await file.arrayBuffer()]) };
+    if (source) entry.source = source;
     const i = list.findIndex((b) => b.name === name);
     if (i >= 0) list[i] = entry;
     else list.push(entry);
@@ -986,7 +1016,8 @@ async function addBiosFiles(files, errSel) {
   } catch {
     problems.push('The BIOS files work for this session, but the browser refused to store them (private mode?). Add them again after a reload.');
   }
-  if (problems.length) showError(errSel, problems.join(' '));
+  if (problems.length && errSel) showError(errSel, problems.join(' '));
+  return problems;
 }
 
 function fillBiosList(ul) {
@@ -1018,6 +1049,7 @@ function renderBios() {
   fillBiosList($('#biosList'));
   fillBiosList($('#frBiosList'));
   $('#frContinue').textContent = n ? 'Continue' : 'Skip for now';
+  refreshInstalledMarks(); // keeps the GitHub list's BIOS "Installed" marks in sync
 }
 
 $('#biosInput').addEventListener('change', async (e) => {
@@ -1431,9 +1463,10 @@ async function fetchReleases(repo, onPage) {
   return all;
 }
 
-function makeGame(repo, rel, title, kind, assets, problem = '') {
+function makeGame(repo, rel, title, kind, assets, problem = '', mode = 'game') {
   return {
-    id: `gh:${repo.toLowerCase()}:${rel.tag_name}:${assets[0].name}`,
+    id: `${mode === 'bios' ? 'bios' : 'gh'}:${repo.toLowerCase()}:${rel.tag_name}:${assets[0].name}`,
+    mode,
     repo,
     title,
     kind,
@@ -1480,6 +1513,24 @@ function findGames(repo, releases) {
   return games;
 }
 
+// BIOS files in releases: an exactly-512 KB .bin/.rom, or a .zip whose name looks like a BIOS pack.
+function findBios(repo, releases) {
+  const out = [];
+  for (const rel of releases) {
+    if (rel.draft) continue;
+    for (const a of rel.assets ?? []) {
+      const e = ext(a.name);
+      const base = baseName(a.name).toLowerCase();
+      if ((e === 'bin' || e === 'rom') && a.size === BIOS_SIZE) out.push(makeGame(repo, rel, baseName(a.name), e, [a], '', 'bios'));
+      else if (e === 'zip' && /bios|scph|psx|playstation/.test(base)) out.push(makeGame(repo, rel, baseName(a.name), 'zip', [a], '', 'bios'));
+    }
+  }
+  return out;
+}
+
+const biosSource = (g) => ({ repo: g.repo, tag: g.release.tag, asset: g.assets[0].name });
+const biosInstalled = (g) => state.biosList.some((b) => b.source && b.source.repo === g.repo && b.source.tag === g.release.tag && b.source.asset === g.assets[0].name);
+
 const KIND_LABEL = { chd: 'CHD', pbp: 'PBP', iso: 'ISO', img: 'IMG', bin: 'BIN', cuebin: 'CUE+BIN', zip: 'ZIP', archive: 'ARCHIVE' };
 
 function gameItem(g) {
@@ -1493,7 +1544,7 @@ function gameItem(g) {
   title.textContent = g.title;
   const badge = document.createElement('span');
   badge.className = 'badge';
-  badge.textContent = KIND_LABEL[g.kind] ?? g.kind.toUpperCase();
+  badge.textContent = g.mode === 'bios' ? (g.kind === 'zip' ? 'BIOS ZIP' : 'BIOS') : (KIND_LABEL[g.kind] ?? g.kind.toUpperCase());
   title.append(badge);
   const meta = document.createElement('span');
   meta.className = 'lib-meta';
@@ -1540,7 +1591,7 @@ function gameItem(g) {
   return li;
 }
 
-function renderResults(repo, games, releaseCount) {
+function renderResults(repo, games, releaseCount, mode = 'games') {
   ghGames = new Map(games.map((g) => [g.id, g]));
   const root = $('#ghResults');
   if (!games.length) {
@@ -1549,8 +1600,9 @@ function renderResults(repo, games, releaseCount) {
     const p = document.createElement('p');
     p.className = 'hint';
     p.style.margin = '0';
+    const what = mode === 'bios' ? '512 KB BIOS files' : 'PS1 game files';
     p.textContent = releaseCount
-      ? `No PS1 game files found in the ${releaseCount} release${releaseCount === 1 ? '' : 's'} of ${repo}.`
+      ? `No ${what} found in the ${releaseCount} release${releaseCount === 1 ? '' : 's'} of ${repo}.`
       : `${repo} has no releases.`;
     card.append(p);
     root.replaceChildren(card);
@@ -1597,7 +1649,12 @@ async function refreshInstalledMarks() {
       btn.textContent = 'Cancel';
       btn.dataset.act = 'cancel';
       btn.disabled = false;
-    } else if (ids.has(g.id)) {
+    } else if (g.mode === 'bios' && biosInstalled(g)) {
+      li.querySelector('.manual').hidden = true;
+      btn.textContent = 'Installed';
+      btn.dataset.act = 'none';
+      btn.disabled = true;
+    } else if (g.mode !== 'bios' && ids.has(g.id)) {
       li.querySelector('.manual').hidden = true;
       btn.textContent = 'Open';
       btn.dataset.act = 'open';
@@ -1618,6 +1675,46 @@ async function refreshInstalledMarks() {
   }
 }
 
+// What the GitHub tab looks for: PS1 games or BIOS files. The fetched releases are kept so
+// switching mode doesn't cost another API call.
+let ghMode = 'games';
+let ghCache = null; // { repo, releases }
+
+function renderForMode() {
+  if (!ghCache) return;
+  const { repo, releases } = ghCache;
+  const found = ghMode === 'bios' ? findBios(repo, releases) : findGames(repo, releases);
+  renderResults(repo, found, releases.length, ghMode);
+  const noun = ghMode === 'bios' ? 'BIOS file' : 'game';
+  setPill('#ghStatus', `${found.length} ${noun}${found.length === 1 ? '' : 's'}`, found.length > 0);
+}
+
+function setGhMode(mode) {
+  ghMode = mode;
+  for (const b of document.querySelectorAll('.seg-btn')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  $('#ghHint').innerHTML =
+    mode === 'bios'
+      ? 'Paste a GitHub repository (<code>owner/repo</code> or its URL). Play-1 looks in every release for 512 KB BIOS files (<code>scph5501.bin</code> and similar) or ZIPs that contain them, and installs them into your BIOS list. Only use repos that legally host the files.'
+      : 'Paste a GitHub repository (<code>owner/repo</code> or its URL). Play-1 searches every release for PS1 games (<code>.chd</code>, <code>.pbp</code>, <code>.iso</code>, <code>.cue</code> + <code>.bin</code>, or <code>.zip</code>). Only use repos that legally host the files.';
+  hideError('#ghError');
+  if (ghCache) renderForMode();
+  else $('#ghResults').replaceChildren();
+}
+$('.seg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-mode]');
+  if (b) setGhMode(b.dataset.mode);
+});
+
+async function goGithub(mode) {
+  await store.set('setupDone', true).catch(() => {});
+  showScreen('setup');
+  setTab('github');
+  setGhMode(mode);
+  $('#ghRepo').focus();
+}
+$('#frFromGh').addEventListener('click', () => goGithub('bios'));
+$('#biosFromGh').addEventListener('click', () => goGithub('bios'));
+
 async function searchRepo() {
   hideError('#ghError');
   if (installing) return showError('#ghError', 'Wait for the current install to finish (or cancel it) before searching again.');
@@ -1632,12 +1729,11 @@ async function searchRepo() {
   setPill('#ghStatus', 'Searching…');
   $('#ghResults').replaceChildren();
   try {
-    const releases = await fetchReleases(repo, (n) => setPill('#ghStatus', `${n} releases…`));
-    const games = findGames(repo, releases);
-    renderResults(repo, games, releases.length);
-    setPill('#ghStatus', `${games.length} game${games.length === 1 ? '' : 's'}`, games.length > 0);
+    ghCache = { repo, releases: await fetchReleases(repo, (n) => setPill('#ghStatus', `${n} releases…`)) };
+    renderForMode();
   } catch (err) {
     console.error(err);
+    ghCache = null;
     setPill('#ghStatus', 'Failed');
     showError('#ghError', err?.message || String(err));
   } finally {
@@ -1677,6 +1773,14 @@ async function importManual(game, li, picked) {
   msg.classList.remove('err');
   msg.textContent = 'Adding files…';
   try {
+    if (game.mode === 'bios') {
+      const found = picked.length === 1 && ext(picked[0].name) === 'zip' ? await extractBiosZip(picked[0]) : picked;
+      if (!found.length) throw new Error('No 512 KB BIOS files were found in what you selected.');
+      const problems = await addBiosFiles(found, null, biosSource(game));
+      if (problems.length) throw new Error(problems.join(' '));
+      msg.hidden = true;
+      return;
+    }
     let files = picked.map((f) => ({ name: f.name, blob: f }));
     if (files.length === 1 && ext(files[0].name) === 'zip') files = await extractGameZip(files[0].blob);
     files = orderGameFiles(files);
@@ -1798,6 +1902,16 @@ async function installGame(game, li) {
       done += asset.size || blob.size;
       files.push({ name: asset.name, blob });
     }
+    if (game.mode === 'bios') {
+      progress(1, 'Saving BIOS…');
+      const found = game.kind === 'zip' ? await extractBiosZip(files[0].blob) : files.map((f) => new File([f.blob], f.name));
+      if (!found.length) throw new Error('No 512 KB BIOS files were found in this download.');
+      const problems = await addBiosFiles(found, null, biosSource(game));
+      if (problems.length) throw new Error(problems.join(' '));
+      bar.hidden = true;
+      msg.hidden = true;
+      return;
+    }
     if (game.kind === 'zip') {
       progress(1, 'Extracting ZIP…');
       files = await extractGameZip(files[0].blob);
@@ -1874,6 +1988,17 @@ async function readZipEntry(zip, en) {
     return new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
   }
   throw new Error(`Unsupported ZIP compression (method ${en.method}).`);
+}
+
+// Only exact-size BIOS dumps (512 KB .bin/.rom) are taken out of a ZIP.
+async function extractBiosZip(blob) {
+  const out = [];
+  for (const en of await listZip(blob)) {
+    const name = en.name.split('/').pop();
+    if (en.name.endsWith('/') || name.startsWith('._') || !['bin', 'rom'].includes(ext(name)) || en.usize !== BIOS_SIZE) continue;
+    out.push(new File([await readZipEntry(blob, en)], name));
+  }
+  return out;
 }
 
 async function extractGameZip(blob) {
@@ -2187,6 +2312,7 @@ function localStorageSet(key, value) {
     showScreen('setup');
   }
   setTab('games');
+  setGhMode('games');
   renderLibrary();
 })();
 
