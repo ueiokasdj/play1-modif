@@ -70,7 +70,25 @@ const state = {
   gameInfo: null, // { region, serial, source } of the game chosen from this device
   bootLogo: true, // show the PlayStation boot animation (needs a real BIOS)
   keyLayout: 'arrows', // 'arrows' or 'wasd'
+  lowEnd: true, // low-end device mode (see LOW_END_*)
+  psxSpeed: 'default', // PS1 CPU clock: 'default' or a percentage for pcsx_rearmed_psxclock
   proxy: '', // download proxy for GitHub release files ('' = off)
+};
+
+// ---------- Low-end device mode ----------
+// Settings that cut CPU/GPU work and memory with little visible difference. On by default.
+const LOW_END_RETROARCH = {
+  audio_resampler: 'nearest', // the default "sinc" resampler costs noticeable CPU
+  video_smooth: false, // no bilinear filtering pass
+  savestate_thumbnail_enable: false, // no screenshot (extra memory and work) with each save state
+  audio_latency: 128, // a bigger audio buffer avoids crackling when the device is busy
+  video_font_enable: false,
+};
+const LOW_END_CORE = {
+  pcsx_rearmed_frameskip_type: 'auto', // skip drawing a frame only when the device falls behind
+  pcsx_rearmed_spu_reverb: 'disabled', // reverb effect is the most expensive part of the sound chip
+  pcsx_rearmed_spu_interpolation: 'off',
+  pcsx_rearmed_dithering: 'disabled',
 };
 
 // Default download proxy (a Cloudflare Worker). Users can change it, reset it or turn it off in the BIOS tab.
@@ -242,6 +260,14 @@ $('#frContinue').addEventListener('click', async () => {
 });
 
 // Boot animation toggle
+$('#lowEnd').addEventListener('change', async (e) => {
+  state.lowEnd = e.target.checked;
+  await store.set('lowEnd', state.lowEnd).catch(() => {});
+});
+$('#psxSpeed').addEventListener('change', async (e) => {
+  state.psxSpeed = e.target.value;
+  await store.set('psxSpeed', state.psxSpeed).catch(() => {});
+});
 $('#bootLogo').addEventListener('change', async (e) => {
   state.bootLogo = e.target.checked;
   await store.set('bootLogo', state.bootLogo).catch(() => {});
@@ -453,9 +479,13 @@ async function start(files, libraryId, known) {
       rom: files.map((f) => ({ fileName: f.name, fileContent: new Blob([new Uint8Array(1)]) })),
       bios: biosToUse.length ? biosToUse.map((b) => ({ fileName: b.name, fileContent: b.blob })) : undefined,
       sram: sram instanceof Blob ? sram : undefined,
-      retroarchConfig: KEY_LAYOUTS[state.keyLayout] ?? KEY_LAYOUTS.arrows,
-      // The PCSX ReARMed core skips the BIOS intro by default; this turns it back on.
-      retroarchCoreConfig: { pcsx_rearmed_show_bios_bootlogo: state.bootLogo ? 'enabled' : 'disabled' },
+      retroarchConfig: { ...(state.lowEnd ? LOW_END_RETROARCH : {}), ...(KEY_LAYOUTS[state.keyLayout] ?? KEY_LAYOUTS.arrows) },
+      retroarchCoreConfig: {
+        ...(state.lowEnd ? LOW_END_CORE : {}),
+        ...(state.psxSpeed !== 'default' ? { pcsx_rearmed_psxclock: state.psxSpeed } : {}),
+        // The PCSX ReARMed core skips the BIOS intro by default; this turns it back on.
+        pcsx_rearmed_show_bios_bootlogo: state.bootLogo ? 'enabled' : 'disabled',
+      },
       size: screenSize(),
       beforeLaunch: (nostalgist) => attachGameFiles(nostalgist, disc),
     });
@@ -1476,6 +1506,7 @@ async function requestWakeLock() {
 }
 
 // ---------- Screen size ----------
+// RetroArch sizes its drawing surface to the element's on-screen size itself, so this only reports it.
 function screenSize() {
   const el = $('#screen');
   return { width: Math.max(1, el.clientWidth), height: Math.max(1, el.clientHeight) };
@@ -1696,6 +1727,10 @@ function localStorageSet(key, value) {
   state.proxy = savedProxy === undefined ? DEFAULT_PROXY : savedProxy;
   state.bootLogo = (await store.get('bootLogo')) !== false; // on by default
   $('#bootLogo').checked = state.bootLogo;
+  state.lowEnd = (await store.get('lowEnd')) !== false; // on by default
+  $('#lowEnd').checked = state.lowEnd;
+  state.psxSpeed = (await store.get('psxSpeed')) || 'default';
+  $('#psxSpeed').value = state.psxSpeed;
   state.keyLayout = (await store.get('keyLayout')) === 'wasd' ? 'wasd' : 'arrows';
   renderKeyHelp();
 

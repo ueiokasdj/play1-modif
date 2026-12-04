@@ -65,6 +65,18 @@ export default {
 
 If you leave out `{url}`, Play-1 appends `?url=<encoded address>` to the proxy address.
 
+## Low-end devices
+
+Settings, Performance:
+
+- **Low-end mode** (on by default): cheaper audio resampling, no reverb or sound interpolation,
+  no dithering, no bilinear smoothing, no save-state thumbnails, and frames are skipped only when
+  the device falls behind. In our test CPU use went from about 66% to about 61%.
+- **PS1 CPU speed**: Default / 45 / 35 (pcsx_rearmed_psxclock). Lower values cut CPU a little
+  more (about 58-60% at 45) but some games run slower.
+- Tried and dropped: capping the drawing size at 480p. RetroArch resizes its canvas to the
+  on-screen size by itself, so the cap had no effect.
+
 ## Keyboard
 
 Two layouts, switch in the **BIOS tab → Keyboard & gamepad controls** ("Use WASD…"). The change applies to the next game you start.

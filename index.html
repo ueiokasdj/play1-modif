@@ -166,6 +166,25 @@
         <p id="proxyError" class="error" role="alert" hidden></p>
       </section>
 
+      <section class="card">
+        <div class="card-head">
+          <h2>Performance</h2>
+        </div>
+        <p class="hint">For slow devices (Chromebooks, older phones). Takes effect when you start a game.</p>
+        <label class="check">
+          <input id="lowEnd" type="checkbox" checked>
+          <span>Low-end device mode: skips drawing a frame only when the device falls behind, turns off sound reverb, interpolation and dithering, and uses a lighter audio resampler. Uses noticeably less CPU; turn it off on a fast computer for the best picture and sound.</span>
+        </label>
+        <label class="field">
+          <span>PS1 CPU speed</span>
+          <select id="psxSpeed" class="input">
+            <option value="default">Normal</option>
+            <option value="45">Lighter (some games slow down)</option>
+            <option value="35">Lightest (more games slow down)</option>
+          </select>
+        </label>
+      </section>
+
       <details class="card keys">
         <summary>Keyboard &amp; gamepad controls</summary>
         <label class="check">
