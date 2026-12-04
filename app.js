@@ -74,6 +74,8 @@ const state = {
 };
 
 // Default download proxy (a Cloudflare Worker). Users can change it, reset it or turn it off in the BIOS tab.
+// Repository the GitHub tab starts with (editable in the tab).
+const DEFAULT_GAME_REPO = 'https://github.com/ueiokasdj/p1g';
 const DEFAULT_PROXY = 'https://p1relay.shlawgisnot90.workers.dev/?url={url}';
 
 // ---------- Helpers ----------
@@ -1132,7 +1134,7 @@ async function searchRepo() {
     return showError('#ghError', 'Enter a repository like owner/repo or https://github.com/owner/repo.');
   }
   $('#ghRepo').value = repo;
-  store.set('lastRepo', repo).catch(() => {});
+  store.set('lastRepo2', repo).catch(() => {});
   const btn = $('#ghSearch');
   btn.disabled = true;
   setPill('#ghStatus', 'Searching…');
@@ -1723,7 +1725,9 @@ function localStorageSet(key, value) {
   renderToken();
   renderProxy();
   renderGame();
-  $('#ghRepo').value = (await store.get('lastRepo')) || '';
+  // Starts on DEFAULT_GAME_REPO; a repo searched since then is remembered (key 'lastRepo2', so a repo
+  // remembered by older versions doesn't hide the new default).
+  $('#ghRepo').value = (await store.get('lastRepo2')) || DEFAULT_GAME_REPO;
 
   // First-run screen only when nothing was ever set up (no BIOS, no games, never continued).
   const setupDone = await store.get('setupDone');
