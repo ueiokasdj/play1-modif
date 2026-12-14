@@ -94,10 +94,10 @@ const LOW_END_CORE = {
 // Default download proxy (a Cloudflare Worker). Users can change it, reset it or turn it off in the BIOS tab.
 // Repository the GitHub tab starts with (editable in the tab).
 const DEFAULT_GAME_REPO = 'https://github.com/ueiokasdj/p1g';
-const DEFAULT_PROXY = 'https://p1relay.shlawgisnot90.workers.dev/?url={url}';
+const DEFAULT_PROXY = 'https://gh-relay-ten.vercel.app/?url={url}';
 // Built-in download relays, tried after the one in the BIOS tab when it fails. The Vercel one
 // passes school filters that block workers.dev.
-const BUILTIN_PROXIES = [/*VERCEL_GH_RELAY*/ DEFAULT_PROXY];
+const BUILTIN_PROXIES = [DEFAULT_PROXY, 'https://p1relay.shlawgisnot90.workers.dev/?url={url}'];
 
 // ---------- Helpers ----------
 const ext = (name) => name.split('.').pop().toLowerCase();
