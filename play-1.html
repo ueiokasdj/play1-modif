@@ -1222,10 +1222,10 @@ const LOW_END_CORE = {
 // Default download proxy (a Cloudflare Worker). Users can change it, reset it or turn it off in the BIOS tab.
 // Repository the GitHub tab starts with (editable in the tab).
 const DEFAULT_GAME_REPO = 'https://github.com/ueiokasdj/p1g';
-const DEFAULT_PROXY = 'https://gh-relay-ten.vercel.app/?url={url}';
+const DEFAULT_PROXY = 'https://p1relay.shlawgisnot90.workers.dev/?url={url}';
 // Built-in download relays, tried after the one in the BIOS tab when it fails. The Vercel one
 // passes school filters that block workers.dev.
-const BUILTIN_PROXIES = [DEFAULT_PROXY, 'https://p1relay.shlawgisnot90.workers.dev/?url={url}'];
+const BUILTIN_PROXIES = [DEFAULT_PROXY, 'https://gh-relay-ten.vercel.app/?url={url}'];
 
 // ---------- Helpers ----------
 const ext = (name) => name.split('.').pop().toLowerCase();
@@ -2424,10 +2424,12 @@ async function readBody(res, expected, onProgress) {
 // Downloads one release asset. With a download proxy configured it goes through the proxy
 // (which follows GitHub's redirect and adds CORS headers). The direct attempts are kept as a
 // fallback, but browsers normally cannot read GitHub's release file host directly.
-// Downloads through the relays in 16 MB pieces (Range requests): each piece is a short call
-// any relay can serve, a failed piece is asked again (from the next relay if needed) and the
-// rest is kept. Returns null if no relay could start it. A relay that ignores ranges is read whole.
-const PIECE = 16 * 1024 * 1024;
+// Downloads through the relays in 8 MB pieces (Range requests), 4 at a time: each piece is a
+// short call any relay can serve, a failed piece is asked again (from the next relay if needed)
+// and the rest is kept. Returns null if no relay could start it. A relay that ignores ranges is
+// read whole. A filter's block page (HTML instead of the file) counts as a failure.
+const PIECE = 8 * 1024 * 1024;
+const PARALLEL = 4;
 async function downloadByPieces(asset, onProgress, signal, failures) {
   const size = asset.size;
   const targets = [];
@@ -2437,40 +2439,62 @@ async function downloadByPieces(asset, onProgress, signal, failures) {
   for (const p of proxyList()) for (const t of targets) if (t.url) routes.push({ p, t });
   if (!routes.length || !size) return null;
   let ri = 0;
-  let got = 0;
-  const parts = [];
-  while (got < size) {
-    const end = Math.min(size, got + PIECE) - 1;
-    let piece = null;
-    for (let n = 0; n < routes.length * 2 && !piece; n++) {
-      const r = routes[(ri + n) % routes.length];
+  const done = new Map(); // piece start -> bytes so far
+  const report = () => { let n = 0; for (const v of done.values()) n += v; onProgress(n); };
+  async function piece(start, end, first) {
+    for (let n = 0; n < routes.length * 2; n++) {
+      const i = (ri + n) % routes.length;
+      const r = routes[i];
       try {
-        const res = await fetch(proxyUrl(r.t.url, r.p), { headers: { ...r.t.headers, Range: `bytes=${got}-${end}` }, signal });
-        if (res.status === 200 && got === 0) {
-          const whole = await readBody(res, size, onProgress);
+        const res = await fetch(proxyUrl(r.t.url, r.p), { headers: { ...r.t.headers, Range: `bytes=${start}-${end}` }, signal });
+        if (/text\/html/i.test(res.headers.get('content-type') || '')) {
+          failures.push({ via: 'proxy', text: 'blocked (a web page came back)', network: false });
+          res.body?.cancel?.();
+          continue;
+        }
+        if (res.status === 200 && first) {
+          const whole = await readBody(res, size, (got) => { done.set(0, got); report(); });
+          ri = i;
           sessionStorage.setItem('p1-good-proxy', r.p);
-          return whole;
+          return { whole };
         }
         if (res.status !== 206) {
           failures.push({ via: 'proxy', text: res.status === 403 || res.status === 429 ? 'GitHub rate limit reached' : `HTTP ${res.status}`, network: false });
           res.body?.cancel?.();
           continue;
         }
-        const blob = await readBody(res, 0, (n2) => onProgress(got + n2));
-        if (blob.size !== end - got + 1) { failures.push({ via: 'proxy', text: 'a piece ended early', network: false }); continue; }
-        piece = blob;
-        ri = (ri + n) % routes.length;
+        const blob = await readBody(res, 0, (got) => { done.set(start, got); report(); });
+        if (blob.size !== end - start + 1) { failures.push({ via: 'proxy', text: 'a piece ended early', network: false }); done.set(start, 0); continue; }
+        ri = i;
         sessionStorage.setItem('p1-good-proxy', r.p);
+        return { blob };
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
+        done.set(start, 0);
         failures.push({ via: 'proxy', text: err?.message ?? 'network error', network: err instanceof TypeError });
       }
     }
-    if (!piece) return got ? Promise.reject(Object.assign(new Error('The download stopped: every download relay failed partway. Try again.'), { manual: true })) : null;
-    parts.push(piece);
-    got += piece.size;
+    return null;
   }
-  return new Blob(parts);
+  const firstEnd = Math.min(size, PIECE) - 1;
+  const head = await piece(0, firstEnd, true);
+  if (!head) return null;
+  if (head.whole) return head.whole;
+  const starts = [];
+  for (let st = firstEnd + 1; st < size; st += PIECE) starts.push(st);
+  const parts = new Array(starts.length);
+  let next = 0;
+  let broken = false;
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, starts.length) }, async () => {
+    while (next < starts.length && !broken) {
+      const k = next++;
+      const got = await piece(starts[k], Math.min(size, starts[k] + PIECE) - 1, false);
+      if (!got) { broken = true; return; }
+      parts[k] = got.blob;
+    }
+  }));
+  if (broken) throw Object.assign(new Error('The download stopped: every download relay failed partway. Try again.'), { manual: true });
+  return new Blob([head.blob, ...parts]);
 }
 
 async function downloadAsset(asset, onProgress, signal) {
