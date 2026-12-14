@@ -95,6 +95,9 @@ const LOW_END_CORE = {
 // Repository the GitHub tab starts with (editable in the tab).
 const DEFAULT_GAME_REPO = 'https://github.com/ueiokasdj/p1g';
 const DEFAULT_PROXY = 'https://p1relay.shlawgisnot90.workers.dev/?url={url}';
+// Built-in download relays, tried after the one in the BIOS tab when it fails. The Vercel one
+// passes school filters that block workers.dev.
+const BUILTIN_PROXIES = [/*VERCEL_GH_RELAY*/ DEFAULT_PROXY];
 
 // ---------- Helpers ----------
 const ext = (name) => name.split('.').pop().toLowerCase();
@@ -307,8 +310,14 @@ function renderProxy() {
   $('#proxyReset').hidden = isDefault;
   $('#proxyInput').value = state.proxy;
 }
-function proxyUrl(target) {
-  const p = state.proxy;
+// The relays to try, the one that worked last time first ('' in the BIOS tab = no relay).
+function proxyList() {
+  if (!state.proxy) return [];
+  const list = [...new Set([state.proxy, ...BUILTIN_PROXIES])];
+  const good = sessionStorage.getItem('p1-good-proxy');
+  return good && list.includes(good) ? [good, ...list.filter((x) => x !== good)] : list;
+}
+function proxyUrl(target, p = state.proxy) {
   if (p.includes('{url}')) return p.replace('{url}', encodeURIComponent(target));
   return `${p}${p.includes('?') ? '&' : '?'}url=${encodeURIComponent(target)}`;
 }
@@ -881,13 +890,28 @@ async function ghError(res) {
   return new Error(`GitHub returned HTTP ${res.status}.`);
 }
 
+// GitHub's API: straight, or through the download relays when the network blocks api.github.com.
+async function ghApi(url) {
+  const headers = { Accept: 'application/vnd.github+json', ...ghAuth() };
+  try {
+    return await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+  } catch (err) {
+    console.warn('[Play-1] GitHub API blocked, trying the relays', err?.message);
+  }
+  for (const p of proxyList()) {
+    try {
+      const res = await fetch(proxyUrl(url, p), { headers, signal: AbortSignal.timeout(15000) });
+      if (res.status < 500) return res;
+    } catch {}
+  }
+  throw new Error('This network blocks GitHub and every download relay. Try another network, or set a relay that works here in the BIOS tab.');
+}
+
 // Walks all release pages (up to 500 releases).
 async function fetchReleases(repo, onPage) {
   const all = [];
   for (let page = 1; page <= 5; page++) {
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, {
-      headers: { Accept: 'application/vnd.github+json', ...ghAuth() },
-    });
+    const res = await ghApi(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`);
     if (!res.ok) throw await ghError(res);
     const batch = await res.json();
     all.push(...batch);
@@ -1272,17 +1296,64 @@ async function readBody(res, expected, onProgress) {
 // Downloads one release asset. With a download proxy configured it goes through the proxy
 // (which follows GitHub's redirect and adds CORS headers). The direct attempts are kept as a
 // fallback, but browsers normally cannot read GitHub's release file host directly.
+// Downloads through the relays in 16 MB pieces (Range requests): each piece is a short call
+// any relay can serve, a failed piece is asked again (from the next relay if needed) and the
+// rest is kept. Returns null if no relay could start it. A relay that ignores ranges is read whole.
+const PIECE = 16 * 1024 * 1024;
+async function downloadByPieces(asset, onProgress, signal, failures) {
+  const size = asset.size;
+  const targets = [];
+  if (state.token && asset.url) targets.push({ url: asset.url, headers: { Accept: 'application/octet-stream', ...ghAuth() } });
+  targets.push({ url: asset.browser_download_url, headers: {} });
+  const routes = [];
+  for (const p of proxyList()) for (const t of targets) if (t.url) routes.push({ p, t });
+  if (!routes.length || !size) return null;
+  let ri = 0;
+  let got = 0;
+  const parts = [];
+  while (got < size) {
+    const end = Math.min(size, got + PIECE) - 1;
+    let piece = null;
+    for (let n = 0; n < routes.length * 2 && !piece; n++) {
+      const r = routes[(ri + n) % routes.length];
+      try {
+        const res = await fetch(proxyUrl(r.t.url, r.p), { headers: { ...r.t.headers, Range: `bytes=${got}-${end}` }, signal });
+        if (res.status === 200 && got === 0) {
+          const whole = await readBody(res, size, onProgress);
+          sessionStorage.setItem('p1-good-proxy', r.p);
+          return whole;
+        }
+        if (res.status !== 206) {
+          failures.push({ via: 'proxy', text: res.status === 403 || res.status === 429 ? 'GitHub rate limit reached' : `HTTP ${res.status}`, network: false });
+          res.body?.cancel?.();
+          continue;
+        }
+        const blob = await readBody(res, 0, (n2) => onProgress(got + n2));
+        if (blob.size !== end - got + 1) { failures.push({ via: 'proxy', text: 'a piece ended early', network: false }); continue; }
+        piece = blob;
+        ri = (ri + n) % routes.length;
+        sessionStorage.setItem('p1-good-proxy', r.p);
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        failures.push({ via: 'proxy', text: err?.message ?? 'network error', network: err instanceof TypeError });
+      }
+    }
+    if (!piece) return got ? Promise.reject(Object.assign(new Error('The download stopped: every download relay failed partway. Try again.'), { manual: true })) : null;
+    parts.push(piece);
+    got += piece.size;
+  }
+  return new Blob(parts);
+}
+
 async function downloadAsset(asset, onProgress, signal) {
   const auth = { Accept: 'application/octet-stream', ...ghAuth() };
+  const failures = []; // { via, text, network }
+  const viaRelay = await downloadByPieces(asset, onProgress, signal, failures);
+  if (viaRelay) return viaRelay;
   const attempts = [];
-  if (state.proxy) {
-    if (state.token && asset.url) attempts.push({ via: 'proxy', url: proxyUrl(asset.url), headers: auth });
-    attempts.push({ via: 'proxy', url: proxyUrl(asset.browser_download_url), headers: {} });
-  }
   attempts.push({ via: 'direct', url: asset.url, headers: auth });
   attempts.push({ via: 'direct', url: asset.browser_download_url, headers: {} });
 
-  const failures = []; // { via, text, network }
   for (const at of attempts) {
     if (!at.url) continue;
     try {
@@ -1302,7 +1373,7 @@ async function downloadAsset(asset, onProgress, signal) {
   const directFails = failures.filter((f) => f.via === 'direct');
   let text;
   if (proxyFails.length) {
-    text = `The download proxy failed (${[...new Set(proxyFails.map((f) => f.text))].join(' / ')}). Check the address in the BIOS tab.`;
+    text = `Every download relay failed (${[...new Set(proxyFails.map((f) => f.text))].slice(-3).join(' / ')}). This network may block them: set one that works here in the BIOS tab, or download the file by hand with the link below.`;
   } else if (directFails.length && directFails.every((f) => f.network)) {
     text = "GitHub doesn't let web pages download release files directly (its file host sends no CORS headers). Set a download proxy in the BIOS tab, or download the file yourself with the link below and add it here.";
   } else {
