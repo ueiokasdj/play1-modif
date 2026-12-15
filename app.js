@@ -908,10 +908,11 @@ async function ghApi(url) {
 }
 
 // Walks all release pages (up to 500 releases).
-async function fetchReleases(repo, onPage) {
+async function fetchReleasesFromApi(repo, onPage, viaRelays = true) {
   const all = [];
   for (let page = 1; page <= 5; page++) {
-    const res = await ghApi(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`);
+    const url = `https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`;
+    const res = viaRelays ? await ghApi(url) : await fetch(url, { headers: { Accept: 'application/vnd.github+json', ...ghAuth() }, signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw await ghError(res);
     const batch = await res.json();
     all.push(...batch);
@@ -919,6 +920,98 @@ async function fetchReleases(repo, onPage) {
     if (batch.length < 100) break;
   }
   return all;
+}
+
+// ---------- School-network mirror ----------
+// Filters that block GitHub's release-file host and every relay still let raw.githubusercontent.com
+// through: it is where the chat fetches Geometry Dash and Snow Rider from. The games repo's
+// "Mirror releases" workflow copies every release file into its `mirror` branch in 16 MB parts
+// with an index.json; the page reads those parts from raw (or jsDelivr, which serves files up to
+// 20 MB) with plain fetch(), the same way the chat loads those games.
+const mirrorBases = (repo) => [
+  `https://raw.githubusercontent.com/${repo}/mirror/`,
+  `https://cdn.jsdelivr.net/gh/${repo}@mirror/`,
+];
+const notAPage = (res) => !/text\/html/i.test(res.headers.get('content-type') || '');
+
+async function fetchMirrorIndex(repo) {
+  for (const base of mirrorBases(repo)) {
+    try {
+      const res = await fetch(`${base}index.json`, { signal: AbortSignal.timeout(10000), cache: 'no-cache' });
+      if (!res.ok || !notAPage(res)) continue;
+      const index = await res.json();
+      if (index?.format === 'gh-mirror-1' && Array.isArray(index.releases)) return index;
+    } catch {}
+  }
+  return null;
+}
+
+// Gives each asset that the mirror holds a `mirror` entry ({ repo, dir, parts, part_size }).
+function attachMirror(repo, releases, index) {
+  if (!index) return releases;
+  const byId = new Map();
+  for (const r of index.releases) for (const a of r.assets ?? []) if (a.mirror) byId.set(a.id, a.mirror);
+  for (const r of releases) for (const a of r.assets ?? []) {
+    const m = byId.get(a.id);
+    if (m && (!m.size || m.size === a.size)) a.mirror = { ...m, repo };
+  }
+  return releases;
+}
+
+// The release list: from GitHub's API when it answers, else from the mirror's index.json.
+async function fetchReleases(repo, onPage) {
+  const index = await fetchMirrorIndex(repo);
+  try {
+    // with a mirror, don't wait on the relays: the index already has the list
+    return attachMirror(repo, await fetchReleasesFromApi(repo, onPage, !index), index);
+  } catch (err) {
+    if (!index) throw err;
+    console.warn('[Play-1] GitHub API unavailable, using the mirror list', err?.message);
+    onPage?.(index.releases.length);
+    return attachMirror(repo, structuredClone(index.releases), index);
+  }
+}
+
+// Downloads a mirrored asset part by part (4 at a time) from raw.githubusercontent.com, falling
+// back to jsDelivr per part. Throws if a part can't be had from either.
+async function downloadFromMirror(asset, onProgress, signal) {
+  const m = asset.mirror;
+  const size = asset.size;
+  const partSize = m.part_size || 16 * 1024 * 1024;
+  const bases = mirrorBases(m.repo);
+  const got = new Array(m.parts).fill(0);
+  const report = () => onProgress(got.reduce((a, b) => a + b, 0));
+  const blobs = new Array(m.parts);
+  let lastError = '';
+  async function part(k) {
+    const want = k === m.parts - 1 ? size - partSize * k : partSize;
+    for (let round = 0; round < 3; round++) {
+      for (const base of bases) {
+        try {
+          const res = await fetch(`${base}${m.dir}/${String(k).padStart(3, '0')}.part`, { signal });
+          if (!res.ok || !notAPage(res)) { lastError = res.ok ? 'blocked (a web page came back)' : `HTTP ${res.status}`; res.body?.cancel?.(); continue; }
+          const blob = await readBody(res, 0, (n) => { got[k] = n; report(); });
+          if (blob.size === want) return blob;
+          lastError = 'a part ended early';
+        } catch (err) {
+          if (err?.name === 'AbortError') throw err;
+          lastError = err?.message ?? 'network error';
+        }
+        got[k] = 0;
+      }
+    }
+    throw new Error(`part ${k + 1} of ${m.parts} failed (${lastError})`);
+  }
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, m.parts) }, async () => {
+    while (next < m.parts) {
+      const k = next++;
+      blobs[k] = await part(k);
+    }
+  }));
+  const blob = new Blob(blobs);
+  if (blob.size !== size) throw new Error('the mirrored file has the wrong size');
+  return blob;
 }
 
 function makeGame(repo, rel, title, kind, assets, problem = '', mode = 'game') {
@@ -1372,6 +1465,16 @@ async function downloadByPieces(asset, onProgress, signal, failures) {
 async function downloadAsset(asset, onProgress, signal) {
   const auth = { Accept: 'application/octet-stream', ...ghAuth() };
   const failures = []; // { via, text, network }
+  if (asset.mirror) {
+    try {
+      return await downloadFromMirror(asset, onProgress, signal);
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      console.warn('[Play-1] mirror download failed, trying the relays', err?.message);
+      failures.push({ via: 'mirror', text: err?.message ?? 'failed', network: false });
+      onProgress(0);
+    }
+  }
   const viaRelay = await downloadByPieces(asset, onProgress, signal, failures);
   if (viaRelay) return viaRelay;
   const attempts = [];
@@ -1403,6 +1506,9 @@ async function downloadAsset(asset, onProgress, signal) {
   } else {
     text = `Download failed (${[...new Set(directFails.map((f) => f.text))].join(' / ') || 'unknown error'}). Use the link below to download it by hand and add it here.`;
   }
+  const mirrorFail = failures.find((f) => f.via === 'mirror');
+  if (mirrorFail) text = `The school-network copy failed too (${mirrorFail.text}). ${text}`;
+  else if (!asset.mirror) text += " On school networks: add the 'Mirror releases' workflow to the games repo so its files can come from raw.githubusercontent.com.";
   const error = new Error(text);
   error.manual = true;
   throw error;
